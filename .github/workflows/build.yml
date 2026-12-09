@@ -63,8 +63,25 @@ jobs:
         Write-Host "Next version is $nextVersionString"
         echo "next_version=$nextVersionString" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
+    # An archive for each OS and CPU, named like logfmtpp-0.0.8-darwin_arm64.tar.gz, holding just
+    # the logfmtpp binary, so installers can download the one for their platform. With cgo off,
+    # the Linux builds are static and run on older releases too.
+    - name: Build release archives
+      env:
+        CGO_ENABLED: "0"
+      run: |
+        mkdir -p dist
+        for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+          export GOOS=${platform%/*} GOARCH=${platform#*/}
+          buildDir="$RUNNER_TEMP/$GOOS-$GOARCH"
+          go build -trimpath -o "$buildDir/logfmtpp" ./cmd/logfmtpp
+          tar -czf "dist/logfmtpp-${next_version#v}-${GOOS}_$GOARCH.tar.gz" -C "$buildDir" logfmtpp
+        done
+        ls -l dist
+
     # With assets, gh creates the release as a draft, uploads them, then publishes it.
     # Test releases (from a */testrelease branch) are left as drafts.
+    # logfmtpp.zip, the Linux x86-64 build, stays for installers that still download it.
     - name: Create release
       if: ${{ github.ref == 'refs/heads/main' || endsWith(github.head_ref, '/testrelease') }}
       env:
@@ -74,4 +91,4 @@ jobs:
         if [ "$GITHUB_REF" != "refs/heads/main" ]; then
           args+=(--draft)
         fi
-        gh release create "$next_version" ./logfmtpp.zip "${args[@]}"
+        gh release create "$next_version" ./logfmtpp.zip dist/*.tar.gz "${args[@]}"
