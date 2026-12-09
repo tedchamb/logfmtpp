@@ -12,16 +12,16 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Set up Go
-      uses: actions/setup-go@v5
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: ./go.mod
         cache-dependency-path: ./go.sum
 
     - name: Install go-task
-      uses: arduino/setup-task@v2
+      uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
       with:
         version: 3.x
         repo-token: ${{ secrets.GITHUB_TOKEN }}
@@ -33,7 +33,7 @@ jobs:
       run: task test
 
     - name: Upload binaries
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: logfmtpp
         if-no-files-found: error
@@ -63,39 +63,15 @@ jobs:
         Write-Host "Next version is $nextVersionString"
         echo "next_version=$nextVersionString" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-    - name: Create draft release
-      id: create_release
+    # With assets, gh creates the release as a draft, uploads them, then publishes it.
+    # Test releases (from a */testrelease branch) are left as drafts.
+    - name: Create release
       if: ${{ github.ref == 'refs/heads/main' || endsWith(github.head_ref, '/testrelease') }}
-      uses: actions/create-release@v1
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        tag_name: ${{ env.next_version }}
-        release_name: ${{ env.next_version }}
-        draft: true # keep as draft until we upload assets
-        prerelease: false
-
-    - name: Upload logfmtpp.zip to release
-      id: upload-release-asset
-      if: ${{ github.ref == 'refs/heads/main' || endsWith(github.head_ref, '/testrelease') }}
-      uses: actions/upload-release-asset@v1
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        upload_url: ${{ steps.create_release.outputs.upload_url }}
-        asset_path: ./logfmtpp.zip
-        asset_name: logfmtpp.zip
-        asset_content_type: application/zip
-
-    - name: Publish release
-      if: ${{ github.ref == 'refs/heads/main' }}
-      shell: pwsh
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
-        $basicAuth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(('{0}:{1}' -f 'PAT', "${{ secrets.GITHUB_TOKEN }}")))
-        $headers = @{ 'Authorization' = 'Basic ' + $basicAuth }
-        $releaseUri = "https://api.github.com/repos/tedchamb/logfmtpp/releases/${{ steps.create_release.outputs.id }}"
-
-        $release = Invoke-RestMethod -Uri $releaseUri -Headers $headers
-        $release.draft = $False
-
-        Invoke-RestMethod -Method 'Post' -Uri $releaseUri -Headers $headers -Body (ConvertTo-Json $release)
+        args=(--title "$next_version" --notes "" --target "$GITHUB_SHA")
+        if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+          args+=(--draft)
+        fi
+        gh release create "$next_version" ./logfmtpp.zip "${args[@]}"
