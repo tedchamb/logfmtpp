@@ -2,9 +2,7 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -131,110 +129,83 @@ func writeKey(writer io.Writer, key string, depth int, afterValue bool) error {
 }
 
 func writeValue(writer io.Writer, value string, depth int) error {
-	if strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[") {
+	// Validate the whole value before streaming any part of the expansion.
+	if (strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[")) && json.Valid([]byte(value)) {
 		decoder := json.NewDecoder(strings.NewReader(value))
 		decoder.UseNumber()
-		// Only emit the expansion if the entire value decoded successfully.
-		var buffer bytes.Buffer
-		if err := formatJsonFromDecoder(decoder, &buffer, depth, 0); err == nil && buffer.Len() > 0 {
-			_, err := buffer.WriteTo(writer)
-			return err
-		}
+		return writeJSONValue(writer, decoder, depth)
 	}
 	_, err := fmt.Fprintf(writer, "%s%s%s%s%s", quote, colorStr, terminalText(value), colorReset, quote)
 	return err
 }
 
-func formatJsonFromDecoder(decoder *json.Decoder, writer io.Writer, indentDepth, jsonDepth int) error {
-	lastTokenKind := kindOther
-
-	for {
-		token, err := decoder.Token()
-		if err == io.EOF {
-			break // End of JSON input
-		}
-		if err != nil {
-			return fmt.Errorf("error decoding JSON: %w", err)
-		}
-
-		// Process token types
-		switch v := token.(type) {
-		case json.Delim: // Braces or brackets
-			if v == '{' || token == '[' {
-				// open
-				_, err = fmt.Fprintf(writer, "%s%s%s", colorBrace, v, colorReset)
-				if err != nil {
-					return err
-				}
-				err = formatJsonFromDecoder(decoder, writer, indentDepth+1, jsonDepth+1)
-				if err != nil {
-					return err
-				}
-				lastTokenKind = kindValue
-			} else {
-				// close
-				if jsonDepth == 0 || indentDepth == 0 {
-					return fmt.Errorf("unexpected closing delimiter: %s", v)
-				}
-				_, err = fmt.Fprintf(writer, "\n%s%s%s%s", strings.Repeat(indent, indentDepth-1), colorBrace, v, colorReset)
-				if err != nil {
-					return err
-				}
-				return nil
-			}
-		case string: // Strings
-			if lastTokenKind == kindKey {
-				if err := writeValue(writer, v, indentDepth); err != nil {
-					return err
-				}
-				lastTokenKind = kindValue
-			} else {
-				if err := writeKey(writer, v, indentDepth, lastTokenKind == kindValue); err != nil {
-					return err
-				}
-				lastTokenKind = kindKey
-			}
-		case json.Number: // Numbers
-			_, err = fmt.Fprintf(writer, "%s%s%s", colorNum, v, colorReset)
-			if err != nil {
-				return err
-			}
-			lastTokenKind = kindValue
-		case bool: // Booleans
-			_, err = fmt.Fprintf(writer, "%s%t%s", colorBool, v, colorReset)
-			if err != nil {
-				return err
-			}
-			lastTokenKind = kindValue
-		case nil: // Null
-			_, err = fmt.Fprintf(writer, "%snull%s", colorNull, colorReset)
-			if err != nil {
-				return err
-			}
-			lastTokenKind = kindValue
-		default:
-			_, err = fmt.Fprintf(writer, ">>>%v<<<", v)
-			if err != nil {
-				return err
-			}
-			lastTokenKind = kindOther
-		}
+func writeJSONValue(writer io.Writer, decoder *json.Decoder, depth int) error {
+	token, err := decoder.Token()
+	if err != nil {
+		return err
 	}
-
-	if jsonDepth > 0 {
-		return errors.New("unexpected end of json")
+	switch v := token.(type) {
+	case json.Delim:
+		return writeJSONContainer(writer, decoder, v, depth)
+	case string:
+		return writeValue(writer, v, depth)
+	case json.Number:
+		_, err = fmt.Fprintf(writer, "%s%s%s", colorNum, v, colorReset)
+	case bool:
+		_, err = fmt.Fprintf(writer, "%s%t%s", colorBool, v, colorReset)
+	case nil:
+		_, err = io.WriteString(writer, colorNull+"null"+colorReset)
+	default:
+		return fmt.Errorf("unexpected JSON token %T", token)
 	}
-
-	return nil
+	return err
 }
 
-type tokenKind int
-
-const (
-	kindOther tokenKind = iota
-	kindKey
-	kindValue
-)
+func writeJSONContainer(writer io.Writer, decoder *json.Decoder, open json.Delim, depth int) error {
+	if _, err := fmt.Fprintf(writer, "%s%s%s", colorBrace, open, colorReset); err != nil {
+		return err
+	}
+	// Bound whitespace growth for deeply nested input, not the values displayed.
+	childDepth := min(depth+1, 64)
+	first := true
+	for decoder.More() {
+		if open == '{' {
+			token, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := token.(string)
+			if !ok {
+				return fmt.Errorf("unexpected JSON object key %T", token)
+			}
+			if err := writeKey(writer, key, childDepth, !first); err != nil {
+				return err
+			}
+		} else {
+			separator := ""
+			if !first {
+				separator = comma
+			}
+			if _, err := fmt.Fprintf(writer, "%s\n%s", separator, strings.Repeat(indent, childDepth)); err != nil {
+				return err
+			}
+		}
+		if err := writeJSONValue(writer, decoder, childDepth); err != nil {
+			return err
+		}
+		first = false
+	}
+	closeToken, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	if first && open == '[' {
+		_, err = io.WriteString(writer, colorBrace+"]"+colorReset)
+		return err
+	}
+	_, err = fmt.Fprintf(writer, "\n%s%s%s%s", strings.Repeat(indent, depth), colorBrace, closeToken, colorReset)
+	return err
+}
 
 func terminalText(s string) string {
 	var escaped strings.Builder
