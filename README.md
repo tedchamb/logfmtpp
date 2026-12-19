@@ -1,7 +1,8 @@
 # logfmtpp
 
-Numbers in expanded JSON retain their original digits and notation, so large
-integer IDs are displayed without rounding.
+JSON objects and arrays in logfmt values are expanded with indentation.
+Numbers retain their original digits and notation, so large integer IDs are
+displayed without rounding. Malformed JSON stays visible as text.
 
 Input control characters are shown as visible escapes, including in plain
 passthrough lines and expanded JSON fields. The formatter's own color

@@ -73,6 +73,50 @@ func TestRunPreservesJSONNumbers(t *testing.T) {
 	}
 }
 
+func TestWriteValueExpandsJSONArrays(t *testing.T) {
+	var output strings.Builder
+	input := `["a\tb",9007199254740993,true,null,{"items":[[false],[]]}]`
+	if err := writeValue(&output, input, 0); err != nil {
+		t.Fatal(err)
+	}
+	want := `[
+    "a\tb",
+    9007199254740993,
+    true,
+    null,
+    {
+        "items": [
+            [
+                false
+            ],
+            []
+        ]
+    }
+]`
+	plain := strings.NewReplacer(colorKey, "", colorStr, "", colorNum, "", colorBool, "",
+		colorNull, "", colorBrace, "", colorReset, "").Replace(output.String())
+	if plain != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", plain, want)
+	}
+	for _, part := range []string{colorStr + `a\tb`, colorKey + "items", colorNum + "9007199254740993", colorBrace + "["} {
+		if !strings.Contains(output.String(), part+colorReset) {
+			t.Errorf("missing colored token %q", part)
+		}
+	}
+}
+
+func TestWriteValueKeepsMalformedArraysAsText(t *testing.T) {
+	for _, input := range []string{`[1,]`, `{"items":[1}`, `[1] [2]`} {
+		var output strings.Builder
+		if err := writeValue(&output, input, 1); err != nil {
+			t.Fatal(err)
+		}
+		if want := quote + colorStr + input + colorReset + quote; output.String() != want {
+			t.Errorf("got %q, want %q", output.String(), want)
+		}
+	}
+}
+
 func BenchmarkRun(b *testing.B) {
 	const flat = `Timestamp=now level=info message="request served" request.id=12345 path=/health status=200 elapsed=0.034`
 	for name, line := range map[string]string{
