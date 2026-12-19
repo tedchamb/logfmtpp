@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-logfmt/logfmt"
 )
@@ -57,7 +60,7 @@ func main() {
 
 			formattedBytes, err := json.MarshalIndent(data, "", "    ")
 			if err != nil {
-				fmt.Println(input)
+				fmt.Println(terminalText(input))
 			} else {
 				if err := formatJson(bytes.NewReader(formattedBytes), os.Stdout, true); err != nil {
 					_, err := fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -67,7 +70,7 @@ func main() {
 				}
 			}
 		} else {
-			fmt.Println(input)
+			fmt.Println(terminalText(input))
 		}
 	}
 
@@ -165,7 +168,7 @@ func formatJsonFromDecoder(decoder *json.Decoder, writer io.Writer, indentDepth,
 
 				if !expandWritten {
 					//escapedValue, _ := EscapeJSON(v)
-					_, err = fmt.Fprintf(writer, "%s%s%s%s%s", quote, colorStr, v, colorReset, quote)
+					_, err = fmt.Fprintf(writer, "%s%s%s%s%s", quote, colorStr, terminalText(v), colorReset, quote)
 					if err != nil {
 						return err
 					}
@@ -180,7 +183,7 @@ func formatJsonFromDecoder(decoder *json.Decoder, writer io.Writer, indentDepth,
 						return err
 					}
 				}
-				_, err = fmt.Fprintf(writer, "\n%s%s%s%s%s%s%s ", strings.Repeat(indent, indentDepth), quote, colorKey, v, colorReset, quote, colon)
+				_, err = fmt.Fprintf(writer, "\n%s%s%s%s%s%s%s ", strings.Repeat(indent, indentDepth), quote, colorKey, terminalText(v), colorReset, quote, colon)
 				if err != nil {
 					return err
 				}
@@ -233,6 +236,31 @@ const (
 	kindKey
 	kindValue
 )
+
+func terminalText(s string) string {
+	var escaped strings.Builder
+	start := 0
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		unsafe := r < ' ' || r == 0x7f
+		if r >= utf8.RuneSelf {
+			unsafe = (r == utf8.RuneError && n == 1) || unicode.IsControl(r) ||
+				unicode.In(r, unicode.Bidi_Control, unicode.Zl, unicode.Zp)
+		}
+		if unsafe {
+			escaped.WriteString(s[start:i])
+			quoted := strconv.Quote(s[i : i+n])
+			escaped.WriteString(quoted[1 : len(quoted)-1])
+			start = i + n
+		}
+		i += n
+	}
+	if start == 0 {
+		return s
+	}
+	escaped.WriteString(s[start:])
+	return escaped.String()
+}
 
 func escapeJSON(input string) (string, error) {
 	// Use json.Marshal to escape special characters

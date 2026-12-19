@@ -1,5 +1,9 @@
 # logfmtpp
 
+Input control characters are shown as visible escapes, including in plain
+passthrough lines and expanded JSON fields. The formatter's own color
+sequences are unchanged.
+
 ## Building from source
 
 With Go installed, run `go build -o bin/logfmtpp ./cmd/logfmtpp` and
