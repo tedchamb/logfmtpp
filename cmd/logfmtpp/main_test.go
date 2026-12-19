@@ -1,9 +1,40 @@
 package main
 
 import (
+	"errors"
+	"io"
 	"strings"
 	"testing"
 )
+
+type recordWrites []string
+
+func (writes *recordWrites) Write(p []byte) (int, error) {
+	*writes = append(*writes, string(p))
+	return len(p), nil
+}
+
+func TestRunFlushesEachRecord(t *testing.T) {
+	var writes recordWrites
+	input := "before\tline\nTimestamp=now message=hello\nafter"
+	if err := run(strings.NewReader(input), &writes); err != nil {
+		t.Fatal(err)
+	}
+	if len(writes) != 3 || writes[0] != "before\\tline\n" || writes[2] != "after\n" ||
+		!strings.Contains(writes[1], colorStr+"hello"+colorReset) || !strings.HasSuffix(writes[1], "\n") {
+		t.Fatalf("expected one ordered write per short record, got %q", writes)
+	}
+}
+
+func TestRunReturnsFlushError(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	want := errors.New("output closed")
+	reader.CloseWithError(want)
+	if err := run(strings.NewReader("Timestamp=now\n"), writer); !errors.Is(err, want) {
+		t.Fatalf("got %v; want %v", err, want)
+	}
+}
 
 func TestTerminalText(t *testing.T) {
 	for _, tt := range []struct {

@@ -17,6 +17,13 @@ import (
 )
 
 func main() {
+	if err := run(os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(source io.Reader, output io.Writer) error {
 	fieldsToSkip := []string{
 		"deployment.environment",
 		"gh.sdk.name",
@@ -26,14 +33,13 @@ func main() {
 		"telemetry.sdk.name",
 	}
 
-	scanner := bufio.NewScanner(os.Stdin)
-
-	var data map[string]string
+	scanner := bufio.NewScanner(source)
+	writer := bufio.NewWriter(output)
 
 	for scanner.Scan() {
-		data = make(map[string]string)
 		input := scanner.Text()
 		if strings.HasPrefix(input, "Timestamp=") {
+			data := make(map[string]string)
 			dec := logfmt.NewDecoder(bytes.NewBufferString(input))
 			for dec.ScanRecord() {
 				for dec.ScanKeyval() {
@@ -52,34 +58,31 @@ func main() {
 			}
 
 			if err := dec.Err(); err != nil {
-				_, err := fmt.Fprintf(os.Stderr, "Error converting logfmt to JSON: %v\n", err)
-				if err != nil {
-					os.Exit(1)
+				if _, err := fmt.Fprintf(os.Stderr, "Error converting logfmt to JSON: %v\n", err); err != nil {
+					return err
 				}
 			}
 
 			formattedBytes, err := json.MarshalIndent(data, "", "    ")
 			if err != nil {
-				fmt.Println(terminalText(input))
-			} else {
-				if err := formatJson(bytes.NewReader(formattedBytes), os.Stdout, true); err != nil {
-					_, err := fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-					if err != nil {
-						return
-					}
-				}
+				return fmt.Errorf("encoding record: %w", err)
 			}
-		} else {
-			fmt.Println(terminalText(input))
+			if err := formatJson(bytes.NewReader(formattedBytes), writer, true); err != nil {
+				return fmt.Errorf("writing record: %w", err)
+			}
+		} else if _, err := fmt.Fprintln(writer, terminalText(input)); err != nil {
+			return fmt.Errorf("writing record: %w", err)
+		}
+		// A live stream may not deliver another line for a long time.
+		if err := writer.Flush(); err != nil {
+			return fmt.Errorf("flushing record: %w", err)
 		}
 	}
 
 	if err := scanner.Err(); err != nil {
-		_, err := fmt.Fprintln(os.Stderr, "Error reading input:", err)
-		if err != nil {
-			return
-		}
+		return fmt.Errorf("Error reading input: %w", err)
 	}
+	return nil
 }
 
 const (
