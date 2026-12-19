@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 type recordWrites []string
@@ -23,6 +24,43 @@ func TestRunFlushesEachRecord(t *testing.T) {
 	if len(writes) != 3 || writes[0] != "before\\tline\n" || writes[2] != "after\n" ||
 		!strings.Contains(writes[1], colorStr+"hello"+colorReset) || !strings.HasSuffix(writes[1], "\n") {
 		t.Fatalf("expected one ordered write per short record, got %q", writes)
+	}
+}
+
+func TestRunLongPassthroughLines(t *testing.T) {
+	line := strings.Repeat("x", 1<<20)
+	var output strings.Builder
+	if err := run(strings.NewReader(line+"\r\n\nnext\n"+line), &output); err != nil {
+		t.Fatal(err)
+	}
+	if output.String() != line+"\n\nnext\n"+line+"\n" {
+		t.Fatal("long lines, empty lines or line endings changed")
+	}
+}
+
+func TestRunLongLogfmtRecord(t *testing.T) {
+	value := strings.Repeat("two words ", 10000)
+	input := `Timestamp=now message="` + value + `" tail=present`
+	var output strings.Builder
+	if err := run(strings.NewReader(input), &output); err != nil {
+		t.Fatal(err)
+	}
+	got := output.String()
+	if !strings.Contains(got, colorStr+value+colorReset) ||
+		!strings.Contains(got, colorStr+"present"+colorReset) {
+		t.Fatal("missing long quoted value or following field")
+	}
+}
+
+func TestRunReportsReadErrorAfterData(t *testing.T) {
+	want := errors.New("input failed")
+	source := io.MultiReader(strings.NewReader("first\nlast"), iotest.ErrReader(want))
+	var output strings.Builder
+	if err := run(source, &output); !errors.Is(err, want) {
+		t.Fatalf("got %v, want %v", err, want)
+	}
+	if got := output.String(); got != "first\nlast\n" {
+		t.Fatalf("unexpected output before read error: %q", got)
 	}
 }
 

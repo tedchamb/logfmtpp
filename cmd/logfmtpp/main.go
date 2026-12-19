@@ -33,14 +33,21 @@ func run(source io.Reader, output io.Writer) error {
 		"telemetry.sdk.name",
 	}
 
-	scanner := bufio.NewScanner(source)
+	reader := bufio.NewReader(source)
 	writer := bufio.NewWriter(output)
 
-	for scanner.Scan() {
-		input := scanner.Text()
+	var readErr error
+	for readErr == nil {
+		var line string
+		line, readErr = reader.ReadString('\n')
+		if len(line) == 0 {
+			break
+		}
+		input := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 		if strings.HasPrefix(input, "Timestamp=") {
 			data := make(map[string]string)
-			dec := logfmt.NewDecoder(strings.NewReader(input))
+			// The decoder's scanner needs room to read EOF after the last byte.
+			dec := logfmt.NewDecoderSize(strings.NewReader(input), len(input)+1)
 			for dec.ScanRecord() {
 				for dec.ScanKeyval() {
 					key := string(dec.Key())
@@ -75,8 +82,8 @@ func run(source io.Reader, output io.Writer) error {
 		}
 	}
 
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("Error reading input: %w", err)
+	if readErr != io.EOF {
+		return fmt.Errorf("Error reading input: %w", readErr)
 	}
 	return nil
 }
