@@ -2,12 +2,16 @@
 
 set -e
 
-if ! task --version > /dev/null 2>&1; then
-   if [[ "$(uname)" == "Linux" ]]; then
-      echo "deb [trusted=yes] https://apt.fury.io/go-task/ /" | sudo tee /etc/apt/sources.list.d/go-task.list
-      sudo apt update
-      sudo apt install task
-    elif [[ "$(uname)" == "Darwin" ]]; then
-      brew install go-task/tap/go-task
-    fi
+if task --version > /dev/null 2>&1; then
+    exit 0
 fi
+
+case "$(uname)" in
+    Linux)
+        printf '%s\n' 'Install Task from a trusted source (https://taskfile.dev/installation/), or run go build ./cmd/logfmtpp and go test ./... directly.' >&2
+        exit 1
+        ;;
+    Darwin)
+        brew install go-task/tap/go-task
+        ;;
+esac
