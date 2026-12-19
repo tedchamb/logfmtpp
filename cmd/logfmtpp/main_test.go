@@ -36,6 +36,45 @@ func TestRunReturnsFlushError(t *testing.T) {
 	}
 }
 
+func TestRunRendersSortedFields(t *testing.T) {
+	var output strings.Builder
+	input := "Timestamp=now z=old a=first service.name=skip z=last bad=\xff\xff\n"
+	if err := run(strings.NewReader(input), &output); err != nil {
+		t.Fatal(err)
+	}
+	field := func(k, v string) string {
+		return "\n    " + quote + colorKey + k + colorReset + quote + colon + " " +
+			quote + colorStr + v + colorReset + quote
+	}
+	want := colorBrace + "{" + colorReset +
+		field("Timestamp", "now") + comma + field("a", "first") + comma +
+		field("bad", "\ufffd\ufffd") + comma + field("z", "last") +
+		"\n" + colorBrace + "}" + colorReset + "\n"
+	if output.String() != want {
+		t.Fatalf("got %q, want %q", output.String(), want)
+	}
+}
+
+func BenchmarkRun(b *testing.B) {
+	const flat = `Timestamp=now level=info message="request served" request.id=12345 path=/health status=200 elapsed=0.034`
+	for name, line := range map[string]string{
+		"flat":   flat,
+		"nested": flat + ` context="{\"method\":\"GET\",\"remote\":{\"port\":8080},\"ok\":true}"`,
+	} {
+		b.Run(name, func(b *testing.B) {
+			input := strings.Repeat(line+"\n", 100)
+			b.ReportAllocs()
+			b.SetBytes(int64(len(input)))
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if err := run(strings.NewReader(input), io.Discard); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func TestTerminalText(t *testing.T) {
 	for _, tt := range []struct {
 		input, want string
@@ -52,10 +91,10 @@ func TestTerminalText(t *testing.T) {
 	}
 }
 
-func TestFormatJsonEscapesInputControlCharacters(t *testing.T) {
+func TestFormatRecordEscapesInputControlCharacters(t *testing.T) {
 	var output strings.Builder
-	input := `{"a\tb":"c\nd","nested":"{\"e\\tf\":\"g\\nh\"}"}`
-	if err := formatJson(strings.NewReader(input), &output, true); err != nil {
+	input := map[string]string{"a\tb": "c\nd", "nested": `{"e\tf":"g\nh"}`, "plain": "{incomplete"}
+	if err := formatRecord(&output, input); err != nil {
 		t.Fatal(err)
 	}
 	got := output.String()
@@ -64,6 +103,7 @@ func TestFormatJsonEscapesInputControlCharacters(t *testing.T) {
 		colorStr + `c\nd` + colorReset,
 		colorKey + `e\tf` + colorReset,
 		colorStr + `g\nh` + colorReset,
+		colorStr + "{incomplete" + colorReset,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output %q is missing %q", got, want)
