@@ -15,8 +15,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    outputs:
-      next_version: ${{ steps.version.outputs.next_version }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -41,42 +39,17 @@ jobs:
         if-no-files-found: error
         path: ./bin
 
-    - name: Determine version
-      id: version
-      if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-      shell: pwsh
-      run: |
-        $basicAuth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(('{0}:{1}' -f 'PAT', "${{ secrets.GITHUB_TOKEN }}")))
-        $headers = @{ 'Authorization' = 'Basic ' + $basicAuth }
-
-        $latest = Invoke-RestMethod -Uri 'https://api.github.com/repos/tedchamb/logfmtpp/releases/latest' -Headers $headers
-
-        $versionString = $latest.tag_name
-        if ($versionString.StartsWith('v')) {
-            $versionString = $versionString.SubString(1)
-        }
-
-        $version = [version]$versionString
-        $nextVersionString = "v$($version.Major).$($version.Minor).$($version.Build + 1)"
-
-        Write-Host "Next version is $nextVersionString"
-        echo "next_version=$nextVersionString" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-
-    # An archive for Linux on x86-64 and ARM64, and for macOS on Apple silicon, named like
-    # logfmtpp-0.0.8-darwin_arm64.tar.gz and holding just the logfmtpp binary, so installers can
-    # download the one for their platform. With cgo off, the Linux builds are static and run on
-    # older releases too.
+    # With cgo off, the Linux builds are static and run on older releases too.
     - name: Build release archives
       env:
         CGO_ENABLED: "0"
-        next_version: ${{ steps.version.outputs.next_version || 'v0.0.0' }}
       run: |
         mkdir -p dist
         for platform in linux/amd64 linux/arm64 darwin/arm64; do
           export GOOS=${platform%/*} GOARCH=${platform#*/}
           buildDir="$RUNNER_TEMP/$GOOS-$GOARCH"
           go build -trimpath -o "$buildDir/logfmtpp" ./cmd/logfmtpp
-          tar -czf "dist/logfmtpp-${next_version#v}-${GOOS}_$GOARCH.tar.gz" -C "$buildDir" logfmtpp
+          tar -czf "dist/logfmtpp-${GOOS}_$GOARCH.tar.gz" -C "$buildDir" logfmtpp
         done
         ls -l dist
 
@@ -93,9 +66,12 @@ jobs:
         path: ./dist
 
   publish:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
+    concurrency:
+      group: logfmtpp-release-publish
+      queue: max
     permissions:
       contents: write
     steps:
@@ -110,7 +86,32 @@ jobs:
     - name: Create release
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        NEXT_VERSION: ${{ needs.build.outputs.next_version }}
       run: |
-        gh release create "$NEXT_VERSION" ./dist/logfmtpp.zip ./dist/*.tar.gz \
-          --repo "$GITHUB_REPOSITORY" --title "$NEXT_VERSION" --notes "" --target "$GITHUB_SHA"
+        if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/heads/main ]]; then
+          printf '%s\n' 'Only pushes to main can publish a release.' >&2
+          exit 1
+        fi
+
+        latest_version=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+        if [[ ! "$latest_version" =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+          printf 'Unexpected latest release tag: %s\n' "$latest_version" >&2
+          exit 1
+        fi
+        next_version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((10#${BASH_REMATCH[3]} + 1))"
+        for platform in linux_amd64 linux_arm64 darwin_arm64; do
+          mv "dist/logfmtpp-$platform.tar.gz" "dist/logfmtpp-$next_version-$platform.tar.gz"
+        done
+
+        tag="v$next_version"
+        tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" \
+          --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")
+        if [[ -z "$tag_sha" ]]; then
+          gh api --method POST --silent "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"
+        elif [[ "$tag_sha" != "$GITHUB_SHA" ]]; then
+          printf 'Release tag %s does not point to the built commit.\n' "$tag" >&2
+          exit 1
+        fi
+
+        gh release create "$tag" ./dist/logfmtpp.zip ./dist/logfmtpp-"$next_version"-*.tar.gz \
+          --repo "$GITHUB_REPOSITORY" --title "$tag" --notes "" --verify-tag
