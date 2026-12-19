@@ -7,30 +7,32 @@ on:
   pull_request:
     branches: [ "main" ]
 
+permissions: {}
+
 jobs:
 
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      next_version: ${{ steps.version.outputs.next_version }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version-file: ./go.mod
+        go-version: '1.27.5'
         cache-dependency-path: ./go.sum
 
-    - name: Install go-task
-      uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
-      with:
-        version: 3.x
-        repo-token: ${{ secrets.GITHUB_TOKEN }}
-
     - name: Build
-      run: task build
+      run: go build -o bin/logfmtpp ./cmd/logfmtpp
 
     - name: Test
-      run: task test
+      run: go test ./...
 
     - name: Upload binaries
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -39,12 +41,9 @@ jobs:
         if-no-files-found: error
         path: ./bin
 
-    - name: Create zip of build
-      shell: pwsh
-      run: |
-        Compress-Archive -Path './bin/*' -DestinationPath 'logfmtpp.zip'
-
     - name: Determine version
+      id: version
+      if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
       shell: pwsh
       run: |
         $basicAuth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(('{0}:{1}' -f 'PAT', "${{ secrets.GITHUB_TOKEN }}")))
@@ -61,7 +60,7 @@ jobs:
         $nextVersionString = "v$($version.Major).$($version.Minor).$($version.Build + 1)"
 
         Write-Host "Next version is $nextVersionString"
-        echo "next_version=$nextVersionString" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        echo "next_version=$nextVersionString" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
     # An archive for Linux on x86-64 and ARM64, and for macOS on Apple silicon, named like
     # logfmtpp-0.0.8-darwin_arm64.tar.gz and holding just the logfmtpp binary, so installers can
@@ -70,6 +69,7 @@ jobs:
     - name: Build release archives
       env:
         CGO_ENABLED: "0"
+        next_version: ${{ steps.version.outputs.next_version || 'v0.0.0' }}
       run: |
         mkdir -p dist
         for platform in linux/amd64 linux/arm64 darwin/arm64; do
@@ -80,16 +80,37 @@ jobs:
         done
         ls -l dist
 
-    # With assets, gh creates the release as a draft, uploads them, then publishes it.
-    # Test releases (from a */testrelease branch) are left as drafts.
-    # logfmtpp.zip, the Linux x86-64 build, stays for installers that still download it.
+    - name: Create zip of build
+      shell: pwsh
+      run: |
+        Compress-Archive -Path './bin/*' -DestinationPath 'dist/logfmtpp.zip'
+
+    - name: Upload release archives
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: release-archives
+        if-no-files-found: error
+        path: ./dist
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - name: Download release archives
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: release-archives
+        path: ./dist
+
+    # Test builds are available as workflow artifacts, not draft releases.
+    # logfmtpp.zip stays for installers that still download it.
     - name: Create release
-      if: ${{ github.ref == 'refs/heads/main' || endsWith(github.head_ref, '/testrelease') }}
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        NEXT_VERSION: ${{ needs.build.outputs.next_version }}
       run: |
-        args=(--title "$next_version" --notes "" --target "$GITHUB_SHA")
-        if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-          args+=(--draft)
-        fi
-        gh release create "$next_version" ./logfmtpp.zip dist/*.tar.gz "${args[@]}"
+        gh release create "$NEXT_VERSION" ./dist/logfmtpp.zip ./dist/*.tar.gz \
+          --repo "$GITHUB_REPOSITORY" --title "$NEXT_VERSION" --notes "" --target "$GITHUB_SHA"
