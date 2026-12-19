@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -40,7 +42,7 @@ func run(source io.Reader, output io.Writer) error {
 		input := scanner.Text()
 		if strings.HasPrefix(input, "Timestamp=") {
 			data := make(map[string]string)
-			dec := logfmt.NewDecoder(bytes.NewBufferString(input))
+			dec := logfmt.NewDecoder(strings.NewReader(input))
 			for dec.ScanRecord() {
 				for dec.ScanKeyval() {
 					key := string(dec.Key())
@@ -52,7 +54,7 @@ func run(source io.Reader, output io.Writer) error {
 						}
 					}
 					if reportField {
-						data[string(dec.Key())] = string(dec.Value())
+						data[key] = string(dec.Value())
 					}
 				}
 			}
@@ -63,11 +65,7 @@ func run(source io.Reader, output io.Writer) error {
 				}
 			}
 
-			formattedBytes, err := json.MarshalIndent(data, "", "    ")
-			if err != nil {
-				return fmt.Errorf("encoding record: %w", err)
-			}
-			if err := formatJson(bytes.NewReader(formattedBytes), writer, true); err != nil {
+			if err := formatRecord(writer, data); err != nil {
 				return fmt.Errorf("writing record: %w", err)
 			}
 		} else if _, err := fmt.Fprintln(writer, terminalText(input)); err != nil {
@@ -99,23 +97,53 @@ var quote = colorBrace + "\"" + colorReset
 var colon = colorBrace + ":" + colorReset
 var comma = colorBrace + "," + colorReset
 
-func formatJson(reader io.Reader, writer io.Writer, expandStringEncodedJsonValues bool) error {
-	err := formatJsonFromDecoder(json.NewDecoder(reader), writer, 0, 0, expandStringEncodedJsonValues)
-	if err != nil {
+func formatRecord(writer io.Writer, data map[string]string) error {
+	if _, err := io.WriteString(writer, colorBrace+"{"+colorReset); err != nil {
 		return err
 	}
-
-	_, err = fmt.Fprintln(writer)
-	if err != nil {
-		return err
+	for i, key := range slices.Sorted(maps.Keys(data)) {
+		if err := writeKey(writer, key, 1, i > 0); err != nil {
+			return err
+		}
+		value := data[key]
+		if !utf8.ValidString(value) {
+			// Match encoding/json's replacement of each invalid input byte.
+			value = string([]rune(value))
+		}
+		if err := writeValue(writer, value, 1); err != nil {
+			return err
+		}
 	}
-
-	return nil
+	_, err := io.WriteString(writer, "\n"+colorBrace+"}"+colorReset+"\n")
+	return err
 }
 
-// ColorizeJSON processes JSON input and writes colorized output to the writer
-func formatJsonFromDecoder(decoder *json.Decoder, writer io.Writer, indentDepth, jsonDepth int, expandStringEncodedJsonValues bool) error {
-	const indent = "    "
+const indent = "    "
+
+func writeKey(writer io.Writer, key string, depth int, afterValue bool) error {
+	if afterValue {
+		if _, err := io.WriteString(writer, comma); err != nil {
+			return err
+		}
+	}
+	_, err := fmt.Fprintf(writer, "\n%s%s%s%s%s%s%s ", strings.Repeat(indent, depth), quote, colorKey, terminalText(key), colorReset, quote, colon)
+	return err
+}
+
+func writeValue(writer io.Writer, value string, depth int) error {
+	if strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[") {
+		// Only emit the expansion if the entire value decoded successfully.
+		var buffer bytes.Buffer
+		if err := formatJsonFromDecoder(json.NewDecoder(strings.NewReader(value)), &buffer, depth, 0); err == nil && buffer.Len() > 0 {
+			_, err := buffer.WriteTo(writer)
+			return err
+		}
+	}
+	_, err := fmt.Fprintf(writer, "%s%s%s%s%s", quote, colorStr, terminalText(value), colorReset, quote)
+	return err
+}
+
+func formatJsonFromDecoder(decoder *json.Decoder, writer io.Writer, indentDepth, jsonDepth int) error {
 	lastTokenKind := kindOther
 
 	for {
@@ -136,7 +164,7 @@ func formatJsonFromDecoder(decoder *json.Decoder, writer io.Writer, indentDepth,
 				if err != nil {
 					return err
 				}
-				err = formatJsonFromDecoder(decoder, writer, indentDepth+1, jsonDepth+1, expandStringEncodedJsonValues)
+				err = formatJsonFromDecoder(decoder, writer, indentDepth+1, jsonDepth+1)
 				if err != nil {
 					return err
 				}
@@ -154,40 +182,12 @@ func formatJsonFromDecoder(decoder *json.Decoder, writer io.Writer, indentDepth,
 			}
 		case string: // Strings
 			if lastTokenKind == kindKey {
-				// Value
-				expandWritten := false
-				if expandStringEncodedJsonValues && (strings.HasPrefix(v, "{") || strings.HasPrefix(v, "[")) {
-					var buffer bytes.Buffer
-					var bufferWriter io.Writer = &buffer
-					err = formatJsonFromDecoder(json.NewDecoder(strings.NewReader(v)), bufferWriter, indentDepth, 0, expandStringEncodedJsonValues)
-					if err == nil && len(buffer.Bytes()) > 0 {
-						_, err = io.Copy(writer, &buffer)
-						if err != nil {
-							return err
-						}
-						expandWritten = true
-					}
+				if err := writeValue(writer, v, indentDepth); err != nil {
+					return err
 				}
-
-				if !expandWritten {
-					//escapedValue, _ := EscapeJSON(v)
-					_, err = fmt.Fprintf(writer, "%s%s%s%s%s", quote, colorStr, terminalText(v), colorReset, quote)
-					if err != nil {
-						return err
-					}
-				}
-
 				lastTokenKind = kindValue
 			} else {
-				// Key
-				if lastTokenKind == kindValue {
-					_, err = fmt.Fprintf(writer, comma)
-					if err != nil {
-						return err
-					}
-				}
-				_, err = fmt.Fprintf(writer, "\n%s%s%s%s%s%s%s ", strings.Repeat(indent, indentDepth), quote, colorKey, terminalText(v), colorReset, quote, colon)
-				if err != nil {
+				if err := writeKey(writer, v, indentDepth, lastTokenKind == kindValue); err != nil {
 					return err
 				}
 				lastTokenKind = kindKey
