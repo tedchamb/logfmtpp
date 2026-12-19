@@ -132,9 +132,11 @@ func writeKey(writer io.Writer, key string, depth int, afterValue bool) error {
 
 func writeValue(writer io.Writer, value string, depth int) error {
 	if strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[") {
+		decoder := json.NewDecoder(strings.NewReader(value))
+		decoder.UseNumber()
 		// Only emit the expansion if the entire value decoded successfully.
 		var buffer bytes.Buffer
-		if err := formatJsonFromDecoder(json.NewDecoder(strings.NewReader(value)), &buffer, depth, 0); err == nil && buffer.Len() > 0 {
+		if err := formatJsonFromDecoder(decoder, &buffer, depth, 0); err == nil && buffer.Len() > 0 {
 			_, err := buffer.WriteTo(writer)
 			return err
 		}
@@ -193,13 +195,7 @@ func formatJsonFromDecoder(decoder *json.Decoder, writer io.Writer, indentDepth,
 				lastTokenKind = kindKey
 			}
 		case json.Number: // Numbers
-			_, err = fmt.Fprintf(writer, "%s%v%s", colorNum, v, colorReset)
-			if err != nil {
-				return err
-			}
-			lastTokenKind = kindValue
-		case float64: // Numbers
-			_, err = fmt.Fprintf(writer, "%s%v%s", colorNum, v, colorReset)
+			_, err = fmt.Fprintf(writer, "%s%s%s", colorNum, v, colorReset)
 			if err != nil {
 				return err
 			}

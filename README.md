@@ -1,5 +1,8 @@
 # logfmtpp
 
+Numbers in expanded JSON retain their original digits and notation, so large
+integer IDs are displayed without rounding.
+
 Input control characters are shown as visible escapes, including in plain
 passthrough lines and expanded JSON fields. The formatter's own color
 sequences are unchanged.
