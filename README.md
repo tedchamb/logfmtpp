@@ -1,5 +1,8 @@
 # logfmtpp
 
+Input is processed one line at a time, with no fixed line-size limit. Memory
+use scales with the current line. The final line need not end in a newline.
+
 JSON objects and arrays in logfmt values are expanded with indentation.
 Numbers retain their original digits and notation, so large integer IDs are
 displayed without rounding. Malformed JSON stays visible as text.
