@@ -11,6 +11,7 @@ func TestTerminalText(t *testing.T) {
 	}{
 		{"plain \"\\path\" caf\u00e9", "plain \"\\path\" caf\u00e9"},
 		{"A\tB\x00C", `A\tB\x00C`},
+		{"A\x1bB\rC\x7f", `A\x1bB\rC\x7f`},
 		{"A\u0085B\u2028C\u2066D", `A\u0085B\u2028C\u2066D`},
 		{"A\x9bB", `A\x9bB`},
 	} {
