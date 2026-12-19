@@ -55,6 +55,24 @@ func TestRunRendersSortedFields(t *testing.T) {
 	}
 }
 
+func TestRunPreservesJSONNumbers(t *testing.T) {
+	const input = `Timestamp=now data="{\"id\":9007199254740993,\"nested\":{\"n\":-9223372036854775809,\"rate\":1.20e+03},\"label\":\"9007199254740993\"}"`
+	var output strings.Builder
+	if err := run(strings.NewReader(input), &output); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		colorNum + "9007199254740993" + colorReset,
+		colorNum + "-9223372036854775809" + colorReset,
+		colorNum + "1.20e+03" + colorReset,
+		quote + colorStr + "9007199254740993" + colorReset + quote,
+	} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("output %q is missing %q", output.String(), want)
+		}
+	}
+}
+
 func BenchmarkRun(b *testing.B) {
 	const flat = `Timestamp=now level=info message="request served" request.id=12345 path=/health status=200 elapsed=0.034`
 	for name, line := range map[string]string{
